@@ -1,5 +1,7 @@
 package de.lhns.mqtt.monitoring
 
+import com.hivemq.client.mqtt.lifecycle.{MqttClientConnectedContext, MqttClientConnectedListener, MqttClientDisconnectedContext, MqttClientDisconnectedListener}
+import com.hivemq.client.mqtt.mqtt3.Mqtt3AsyncClient
 import com.hivemq.client.mqtt.mqtt3.message.publish.Mqtt3Publish
 import com.hivemq.client.mqtt.{MqttClient, MqttGlobalPublishFilter}
 import io.opentelemetry.api.OpenTelemetry
@@ -12,7 +14,7 @@ import ox.channels.Channel
 
 import java.nio.charset.StandardCharsets
 import java.util.UUID
-import scala.util.control.NonFatal
+import java.util.concurrent.TimeUnit
 
 object Main extends OxApp {
   private val logger = getLogger
@@ -34,15 +36,45 @@ object Main extends OxApp {
 
     val meter = openTelemetry.getMeter(getClass.getName)
 
+    val topics = config.filters
+      .flatMap(_.topics)
+      .map(_.stripJsonPattern.toString)
+      .distinct
+
     logger.info("connecting to mqtt server")
 
-    val client =
+    // The session is clean, so the broker forgets our subscriptions whenever the connection drops.
+    // Subscribing on every (re)connect restores them; the publishes flow below survives reconnects.
+    lazy val asyncClient: Mqtt3AsyncClient =
       MqttClient.builder()
         .useMqttVersion3()
         .identifier(s"mqtt-monitoring-${UUID.randomUUID()}")
         .serverHost(config.server.host.toString)
         .serverPort(config.server.port.value)
-        .buildBlocking()
+        .automaticReconnect()
+        .initialDelay(1, TimeUnit.SECONDS)
+        .maxDelay(30, TimeUnit.SECONDS)
+        .applyAutomaticReconnect()
+        .addConnectedListener(new MqttClientConnectedListener {
+          def onConnected(context: MqttClientConnectedContext): Unit = {
+            logger.info("connected to mqtt server")
+            if (topics.nonEmpty)
+              asyncClient.subscribe(Subscriptions.subscribe(topics)).whenComplete { (_, e) =>
+                if (e == null) logger.info(s"subscribed to mqtt topics: ${topics.mkString(", ")}")
+                else logger.warn(e)("failed to subscribe to mqtt topics, retrying after the next reconnect")
+              }
+          }
+        })
+        .addDisconnectedListener(new MqttClientDisconnectedListener {
+          def onDisconnected(context: MqttClientDisconnectedContext): Unit =
+            logger.warn(context.getCause)(s"disconnected from mqtt server (${context.getSource}), reconnecting: ${context.getReconnector.isReconnect}")
+        })
+        .buildAsync()
+
+    val client = asyncClient.toBlocking
+
+    // registered before connecting so no message is dropped between subscribe and the first receive
+    val publishes = useCloseableInScope(client.publishes(MqttGlobalPublishFilter.SUBSCRIBED))
 
     useInScope {
       client
@@ -60,41 +92,9 @@ object Main extends OxApp {
       logger.info("disconnected from mqtt server")
     }
 
-    logger.info("connected to mqtt server")
-
     val messages = Channel.bufferedDefault[Mqtt3Publish]
 
     fork {
-      logger.info("registering mqtt listener")
-
-      val publishes = useCloseableInScope(client.publishes(MqttGlobalPublishFilter.SUBSCRIBED))
-
-      config.filters
-        .flatMap(_.topics)
-        .map(_.stripJsonPattern)
-        .distinct
-        .foreach { topic =>
-          try {
-            useInScope {
-              logger.info(s"subscribing to mqtt topic: $topic")
-              client
-                .subscribeWith()
-                .topicFilter(topic.toString)
-                .send()
-              logger.info(s"subscribed to mqtt topic: $topic")
-            } { _ =>
-              logger.info(s"unsubscribing from mqtt topic: $topic")
-              client.unsubscribeWith()
-                .topicFilter(topic.toString)
-                .send()
-              logger.info(s"unsubscribed from mqtt topic: $topic")
-            }
-          } catch {
-            case NonFatal(e) =>
-              throw new RuntimeException(s"failed to subscribe to mqtt topic: $topic", e)
-          }
-        }
-
       logger.info("listening for mqtt messages")
 
       forever {
