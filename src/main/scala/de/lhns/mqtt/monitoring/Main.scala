@@ -1,7 +1,6 @@
 package de.lhns.mqtt.monitoring
 
-import com.hivemq.client.mqtt.lifecycle.{MqttClientConnectedContext, MqttClientConnectedListener, MqttClientDisconnectedContext, MqttClientDisconnectedListener}
-import com.hivemq.client.mqtt.mqtt3.Mqtt3AsyncClient
+import com.hivemq.client.mqtt.lifecycle.MqttDisconnectSource
 import com.hivemq.client.mqtt.mqtt3.message.publish.Mqtt3Publish
 import com.hivemq.client.mqtt.{MqttClient, MqttGlobalPublishFilter}
 import io.opentelemetry.api.OpenTelemetry
@@ -15,6 +14,7 @@ import ox.channels.Channel
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import scala.util.control.NonFatal
 
 object Main extends OxApp {
   private val logger = getLogger
@@ -43,9 +43,11 @@ object Main extends OxApp {
 
     logger.info("connecting to mqtt server")
 
-    // The session is clean, so the broker forgets our subscriptions whenever the connection drops.
-    // Subscribing on every (re)connect restores them; the publishes flow below survives reconnects.
-    lazy val asyncClient: Mqtt3AsyncClient =
+    // Signalled on every (re)connect; the session is clean, so the broker has forgotten our
+    // subscriptions each time. The publishes flow below survives reconnects.
+    val connected = Channel.unlimited[Unit]
+
+    val client =
       MqttClient.builder()
         .useMqttVersion3()
         .identifier(s"mqtt-monitoring-${UUID.randomUUID()}")
@@ -55,23 +57,13 @@ object Main extends OxApp {
         .initialDelay(1, TimeUnit.SECONDS)
         .maxDelay(30, TimeUnit.SECONDS)
         .applyAutomaticReconnect()
-        .addConnectedListener(new MqttClientConnectedListener {
-          def onConnected(context: MqttClientConnectedContext): Unit = {
-            logger.info("connected to mqtt server")
-            if (topics.nonEmpty)
-              asyncClient.subscribe(Subscriptions.subscribe(topics)).whenComplete { (_, e) =>
-                if (e == null) logger.info(s"subscribed to mqtt topics: ${topics.mkString(", ")}")
-                else logger.warn(e)("failed to subscribe to mqtt topics, retrying after the next reconnect")
-              }
-          }
-        })
-        .addDisconnectedListener(new MqttClientDisconnectedListener {
-          def onDisconnected(context: MqttClientDisconnectedContext): Unit =
+        .addConnectedListener(_ => connected.send(()))
+        // Our own disconnect at shutdown is logged where it is made.
+        .addDisconnectedListener(context =>
+          if (context.getSource != MqttDisconnectSource.USER)
             logger.warn(context.getCause)(s"disconnected from mqtt server (${context.getSource}), reconnecting: ${context.getReconnector.isReconnect}")
-        })
-        .buildAsync()
-
-    val client = asyncClient.toBlocking
+        )
+        .buildBlocking()
 
     // registered before connecting so no message is dropped between subscribe and the first receive
     val publishes = useCloseableInScope(client.publishes(MqttGlobalPublishFilter.SUBSCRIBED))
@@ -90,6 +82,23 @@ object Main extends OxApp {
       client.disconnect()
 
       logger.info("disconnected from mqtt server")
+    }
+
+    fork {
+      forever {
+        connected.receive()
+        logger.info("connected to mqtt server")
+        topics.foreach { topic =>
+          try {
+            logger.info(s"subscribing to mqtt topic: $topic")
+            client.subscribeWith().topicFilter(topic).send()
+            logger.info(s"subscribed to mqtt topic: $topic")
+          } catch {
+            case NonFatal(e) =>
+              logger.warn(e)(s"failed to subscribe to mqtt topic: $topic, retrying after the next reconnect")
+          }
+        }
+      }
     }
 
     val messages = Channel.bufferedDefault[Mqtt3Publish]

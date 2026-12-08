@@ -4,7 +4,7 @@ A lightweight Scala service for monitoring MQTT topics and exporting numeric val
 
 ## Features
 
-- Connects to MQTT v3 brokers
+- Connects to MQTT v3 brokers, reconnects with backoff and resubscribes when the connection drops
 - Subscribes to user-defined topic patterns (with support for `+`, `#`, and custom JSON selectors like `#>`)
 - Parses and extracts numeric values from plain text or JSON payloads
 - Applies regex-based value mappings and label extraction
