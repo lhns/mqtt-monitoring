@@ -43,21 +43,17 @@ object Main extends OxApp {
 
     logger.info("connecting to mqtt server")
 
-    // Signalled on every (re)connect; the session is clean, so the broker has forgotten our
-    // subscriptions each time. The publishes flow below survives reconnects.
-    val connected = Channel.unlimited[Unit]
-
     val client =
       MqttClient.builder()
         .useMqttVersion3()
         .identifier(s"mqtt-monitoring-${UUID.randomUUID()}")
         .serverHost(config.server.host.toString)
         .serverPort(config.server.port.value)
+        // HiveMQ resubscribes after a reconnect (resubscribeIfSessionExpired, on by default).
         .automaticReconnect()
         .initialDelay(1, TimeUnit.SECONDS)
         .maxDelay(30, TimeUnit.SECONDS)
         .applyAutomaticReconnect()
-        .addConnectedListener(_ => connected.send(()))
         // Our own disconnect at shutdown is logged where it is made.
         .addDisconnectedListener(context =>
           if (context.getSource != MqttDisconnectSource.USER)
@@ -84,20 +80,22 @@ object Main extends OxApp {
       logger.info("disconnected from mqtt server")
     }
 
-    fork {
-      forever {
-        connected.receive()
-        logger.info("connected to mqtt server")
-        topics.foreach { topic =>
-          try {
-            logger.info(s"subscribing to mqtt topic: $topic")
-            client.subscribeWith().topicFilter(topic).send()
-            logger.info(s"subscribed to mqtt topic: $topic")
-          } catch {
-            case NonFatal(e) =>
-              logger.warn(e)(s"failed to subscribe to mqtt topic: $topic, retrying after the next reconnect")
-          }
+    logger.info("connected to mqtt server")
+
+    topics.foreach { topic =>
+      try {
+        useInScope {
+          logger.info(s"subscribing to mqtt topic: $topic")
+          client.subscribeWith().topicFilter(topic).send()
+          logger.info(s"subscribed to mqtt topic: $topic")
+        } { _ =>
+          logger.info(s"unsubscribing from mqtt topic: $topic")
+          client.unsubscribeWith().topicFilter(topic).send()
+          logger.info(s"unsubscribed from mqtt topic: $topic")
         }
+      } catch {
+        case NonFatal(e) =>
+          throw new RuntimeException(s"failed to subscribe to mqtt topic: $topic", e)
       }
     }
 
