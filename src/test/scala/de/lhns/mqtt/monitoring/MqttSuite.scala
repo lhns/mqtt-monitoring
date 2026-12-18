@@ -65,11 +65,13 @@ class MqttSuite extends FunSuite {
 
       first.close() // the broker drops the connection
       val (second, secondCredentials) = accept(server)
-      second.close()
-      assertEquals(secondCredentials, (Some("user"), Some("secret")))
-    } finally {
-      client.toAsync.disconnect()
-      server.close()
-    }
+      try {
+        assertEquals(secondCredentials, (Some("user"), Some("secret")))
+        // disconnect while connected, or the client keeps reconnecting after the test
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!client.getState.isConnected && System.nanoTime() < deadline) Thread.sleep(10)
+        client.disconnect()
+      } finally second.close()
+    } finally server.close()
   }
 }

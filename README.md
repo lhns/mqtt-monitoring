@@ -126,6 +126,8 @@ A gauge keeps exporting its last value until a new message arrives, so a dead fe
 | `mqtt.connected` | none | 1 while connected to the broker, 0 while disconnected or reconnecting |
 | `mqtt.last_message_timestamp_seconds` | `metric` (the filter's `metricName`) and the filter's `labels` | Unix time of the last message the filter exported a value from. Retained messages, which the broker replays on every subscribe, do not count. |
 
+A filter has no `mqtt.last_message_timestamp_seconds` series until its first message after startup, so an alert on it should also fire when the series is absent.
+
 ## Development
 
 ### Build
