@@ -10,7 +10,7 @@ lazy val root = (project in file("."))
   .settings(
     name := "mqtt-monitoring",
     libraryDependencies ++= Seq(
-      "ch.qos.logback" % "logback-classic" % "1.6.8",
+      "ch.qos.logback" % "logback-classic" % "1.6.10",
       "co.fs2" %% "fs2-io" % "3.16.0",
       "com.hivemq" % "hivemq-mqtt-client" % "1.4.2",
       "com.softwaremill.ox" %% "core" % "1.1.2",
