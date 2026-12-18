@@ -1,8 +1,7 @@
 package de.lhns.mqtt.monitoring
 
-import com.hivemq.client.mqtt.lifecycle.MqttDisconnectSource
 import com.hivemq.client.mqtt.mqtt3.message.publish.Mqtt3Publish
-import com.hivemq.client.mqtt.{MqttClient, MqttGlobalPublishFilter}
+import com.hivemq.client.mqtt.MqttGlobalPublishFilter
 import io.opentelemetry.api.OpenTelemetry
 import io.opentelemetry.api.common.{AttributeKey, Attributes}
 import io.opentelemetry.api.metrics.DoubleGauge
@@ -12,8 +11,7 @@ import ox.*
 import ox.channels.Channel
 
 import java.nio.charset.StandardCharsets
-import java.util.UUID
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 import scala.util.control.NonFatal
 
 object Main extends OxApp {
@@ -43,35 +41,29 @@ object Main extends OxApp {
 
     logger.info("connecting to mqtt server")
 
-    val client =
-      MqttClient.builder()
-        .useMqttVersion3()
-        .identifier(s"mqtt-monitoring-${UUID.randomUUID()}")
-        .serverHost(config.server.host.toString)
-        .serverPort(config.server.port.value)
-        // HiveMQ resubscribes after a reconnect (resubscribeIfSessionExpired, on by default).
-        .automaticReconnect()
-        .initialDelay(1, TimeUnit.SECONDS)
-        .maxDelay(30, TimeUnit.SECONDS)
-        .applyAutomaticReconnect()
-        // Our own disconnect at shutdown is logged where it is made.
-        .addDisconnectedListener(context =>
-          if (context.getSource != MqttDisconnectSource.USER)
-            logger.warn(context.getCause)(s"disconnected from mqtt server (${context.getSource}), reconnecting: ${context.getReconnector.isReconnect}")
-        )
-        .buildBlocking()
+    val client = Mqtt.client(config)
+
+    // 0 while the client is disconnected or reconnecting
+    useInScope(
+      meter.gaugeBuilder("mqtt.connected").ofLongs().buildWithCallback(m =>
+        m.record(if (client.getState.isConnected) 1 else 0)
+      )
+    )(_.close())
+
+    // Unix time of the last live message each filter exported a value from, keyed by its attributes
+    val lastMessageTimes = new ConcurrentHashMap[Attributes, java.lang.Double]()
+
+    useInScope(
+      meter.gaugeBuilder("mqtt.last_message_timestamp_seconds").buildWithCallback(m =>
+        lastMessageTimes.forEach((attributes, time) => m.record(time, attributes))
+      )
+    )(_.close())
 
     // registered before connecting so no message is dropped between subscribe and the first receive
     val publishes = useCloseableInScope(client.publishes(MqttGlobalPublishFilter.SUBSCRIBED))
 
     useInScope {
-      client
-        .connectWith()
-        .simpleAuth()
-        .username(config.username)
-        .password(config.password.getBytes(StandardCharsets.UTF_8))
-        .applySimpleAuth()
-        .send()
+      client.connect()
     } { _ =>
       logger.info("disconnecting from mqtt server")
 
@@ -195,6 +187,12 @@ object Main extends OxApp {
 
           gauge.set(value, attributes)
         }
+      }
+
+      // Retained messages are replayed on every (re)subscribe; they say nothing about the feed being alive.
+      if (!msg.isRetain) {
+        val now = System.currentTimeMillis() / 1000.0
+        result.exports.foreach((filter, _) => lastMessageTimes.put(filter.lastMessageAttributes, now))
       }
 
       if (result.warnNothingSelected) {

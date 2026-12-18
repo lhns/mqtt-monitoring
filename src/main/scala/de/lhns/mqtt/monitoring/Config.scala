@@ -3,6 +3,7 @@ package de.lhns.mqtt.monitoring
 import com.comcast.ip4s.{Host, SocketAddress}
 import de.lhns.mqtt.monitoring.Config.FilterConfig
 import io.circe.Codec
+import io.opentelemetry.api.common.Attributes
 
 import scala.collection.immutable.ListMap
 import scala.concurrent.duration.{Duration, FiniteDuration}
@@ -44,6 +45,10 @@ object Config {
     val enableArraysOrDefault: Boolean = enableArrays.getOrElse(false)
 
     val ignoreWarningsOrDefault: Boolean = ignoreWarnings.getOrElse(false)
+
+    // Attributes of mqtt.last_message_timestamp_seconds: the metric name and the static labels.
+    val lastMessageAttributes: Attributes =
+      labelsOrDefault.foldLeft(Attributes.builder().put("metric", metricNameOrDefault)) { case (b, (k, v)) => b.put(k, v) }.build()
 
     // Patterns whose mqtt part matches the topic; a plain one among them selects every value.
     def matchedPatterns(mqttTopic: Topic): List[TopicPattern] =
