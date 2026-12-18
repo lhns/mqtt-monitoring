@@ -2,6 +2,7 @@ package de.lhns.mqtt.monitoring
 
 import com.comcast.ip4s.SocketAddress
 import munit.FunSuite
+import ox.*
 
 import java.io.{DataInputStream, InputStream}
 import java.net.{ServerSocket, Socket}
@@ -56,22 +57,23 @@ class MqttSuite extends FunSuite {
       exportInterval = None,
       filters = Nil
     )
-    val client = Mqtt.client(config)
     try {
-      val connected = client.toAsync.connect()
-      val (first, firstCredentials) = accept(server)
-      connected.get(10, TimeUnit.SECONDS)
-      assertEquals(firstCredentials, (Some("user"), Some("secret")))
+      val second = supervised {
+        val mqtt = Mqtt(config)
+        val firstConnect = fork(accept(server))
+        mqtt.connect(Nil)
+        val (first, firstCredentials) = firstConnect.join()
+        assertEquals(firstCredentials, (Some("user"), Some("secret")))
 
-      first.close() // the broker drops the connection
-      val (second, secondCredentials) = accept(server)
-      try {
+        first.close() // the broker drops the connection
+        val (second, secondCredentials) = accept(server)
         assertEquals(secondCredentials, (Some("user"), Some("secret")))
-        // disconnect while connected, or the client keeps reconnecting after the test
+        // leave the scope (and disconnect) while connected, or the client keeps reconnecting after the test
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (!client.getState.isConnected && System.nanoTime() < deadline) Thread.sleep(10)
-        client.disconnect()
-      } finally second.close()
+        while (!mqtt.isConnected && System.nanoTime() < deadline) Thread.sleep(10)
+        second
+      }
+      second.close()
     } finally server.close()
   }
 }
