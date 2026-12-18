@@ -24,10 +24,8 @@ class RoutingSuite extends FunSuite {
     ignoreWarnings = Some(ignoreWarnings)
   )
 
-  private val noMapping: FilterConfig => Topic => String => Option[Double] = _ => _ => _ => None
-
   private def route(filters: List[FilterConfig], payload: String, topic: String = mqttTopic) =
-    Routing.route(filters, Topic.fromString(topic), payload, noMapping)
+    Routing.route(filters, Topic.fromString(topic), payload)
 
   // metric -> value topics (relative to the mqtt topic) -> value
   private def exported(result: Routing.Result, topic: String = mqttTopic): Map[String, Map[String, Double]] =

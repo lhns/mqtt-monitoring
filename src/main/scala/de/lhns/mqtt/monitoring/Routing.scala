@@ -1,10 +1,14 @@
 package de.lhns.mqtt.monitoring
 
 import de.lhns.mqtt.monitoring.Config.FilterConfig
+import de.lhns.mqtt.monitoring.ExtendedGroupPattern.Replacement.{LiteralReplacement, PatternReplacement}
+import org.log4s.{MDC, getLogger}
 
 import scala.annotation.tailrec
 
 object Routing {
+  private val logger = getLogger
+
   case class Result(
                      exports: List[(FilterConfig, Map[Topic, Double])],
                      warnNothingSelected: Boolean
@@ -19,8 +23,7 @@ object Routing {
   def route(
              filters: List[FilterConfig],
              mqttTopic: Topic,
-             payload: String,
-             mapping: FilterConfig => Topic => String => Option[Double]
+             payload: String
            ): Result = {
     @tailrec
     def loop(
@@ -49,7 +52,7 @@ object Routing {
               val values = Values.valuesFromString(
                 string = payload,
                 topic = mqttTopic,
-                mapping = if (filter.discardOrDefault) _ => _ => None else mapping(filter),
+                mapping = if (filter.discardOrDefault) _ => _ => None else mapValue(filter),
                 select = select,
                 enableArrays = filter.enableArraysOrDefault
               )
@@ -80,4 +83,34 @@ object Routing {
 
     loop(filters, Set.empty, List.empty, List.empty)
   }
+
+  // A string value through the filter's first matching valueMapping; None if none matches or the result is no number.
+  def mapValue(filter: FilterConfig)(topic: Topic)(string: String): Option[Double] = {
+    MDC("topic") = topic.toString
+    filter.valueMappingsOrDefault.collectFirst(Function.unlift { (pattern, replacement) =>
+      val matcher = pattern.pattern.matcher(string)
+      Option.when(matcher.matches())(replacement match {
+        case PatternReplacement(patternReplacement) => matcher.replaceFirst(patternReplacement)
+        case LiteralReplacement(literalReplacement) => literalReplacement
+      })
+    }) match {
+      case None =>
+        if (!filter.ignoreWarningsOrDefault)
+          logger.warn(s"no mapping defined for mqtt message: $string")
+        None
+      case Some(mappedString) =>
+        val value = mappedString.toDoubleOption
+        if (value.isEmpty)
+          logger.error(s"mapped value is not a double: $mappedString")
+        value
+    }
+  }
+
+  // The filter's static labels plus the named groups of its first labelMatcher that matches the value topic.
+  def labels(filter: FilterConfig, topic: Topic): Map[String, String] =
+    filter.labelsOrDefault ++
+      filter.labelMatchersOrDefault.collectFirst(Function.unlift { pattern =>
+        val matcher = pattern.pattern.matcher(topic.toString)
+        Option.when(matcher.matches())(pattern.namedGroupMatches(matcher))
+      }).getOrElse(Map.empty)
 }
