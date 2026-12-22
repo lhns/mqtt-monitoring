@@ -13,7 +13,7 @@ lazy val root = (project in file("."))
       "ch.qos.logback" % "logback-classic" % "1.6.8",
       "co.fs2" %% "fs2-io" % "3.16.0",
       "com.hivemq" % "hivemq-mqtt-client" % "1.4.2",
-      "com.softwaremill.ox" %% "core" % "1.1.2",
+      "com.softwaremill.ox" %% "core" % "1.1.3",
       "io.circe" %% "circe-config" % "0.10.2",
       "io.circe" %% "circe-parser" % "0.14.17",
       "io.opentelemetry" % "opentelemetry-api" % "1.68.0",
